@@ -12,6 +12,7 @@ const {
 	goalUsage,
 	normalizeTokenBudget,
 	parseTokenBudget,
+	sanitizeRestoredGoal,
 	statusLine,
 	truncateObjective,
 } = jiti("../.pi/extensions/pi-goal/goal-state.ts");
@@ -163,4 +164,36 @@ test("accountGoalTurn clamps negative usage deltas", () => {
 		timeUsedSeconds: 0,
 		updatedAt: 55,
 	});
+});
+
+test("sanitizeRestoredGoal adopts a well-formed active goal verbatim", () => {
+	const goal = createGoalState("ship the migration", 50_000, 42, 0.5);
+	goal.tokensUsed = 12_345;
+	goal.timeUsedSeconds = 90;
+	assert.deepEqual(sanitizeRestoredGoal({ ...goal }), { ...goal });
+});
+
+test("sanitizeRestoredGoal keeps a null budget and normalizes nothing else", () => {
+	const goal = createGoalState("ship it", null, 42, 0.5);
+	assert.deepEqual(sanitizeRestoredGoal({ ...goal }), { ...goal });
+});
+
+test("sanitizeRestoredGoal rejects non-active statuses", () => {
+	for (const status of ["paused", "budget_limited", "complete", undefined]) {
+		const goal = { ...createGoalState("ship it", null, 42, 0.5), status };
+		assert.equal(sanitizeRestoredGoal(goal), null);
+	}
+});
+
+test("sanitizeRestoredGoal rejects malformed payloads", () => {
+	const goal = createGoalState("ship it", null, 42, 0.5);
+	assert.equal(sanitizeRestoredGoal(null), null);
+	assert.equal(sanitizeRestoredGoal(undefined), null);
+	assert.equal(sanitizeRestoredGoal("ship it"), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, version: 2 }), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, id: "" }), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, objective: "   " }), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, tokensUsed: Number.NaN }), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, tokenBudget: "50k" }), null);
+	assert.equal(sanitizeRestoredGoal({ ...goal, createdAt: "2026-12-13" }), null);
 });

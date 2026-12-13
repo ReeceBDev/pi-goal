@@ -101,6 +101,37 @@ export function createGoalState(objective: string, tokenBudget: number | null, n
 	};
 }
 
+/** Validate a goal state received over the relay restore channel (the context-relay handoff
+ * record carries the handing-off session's active goal verbatim). Returns a clean GoalState,
+ * or null when the payload is not a well-formed active goal — restore never adopts partial
+ * data, a non-active status, or a foreign version. */
+export function sanitizeRestoredGoal(input: unknown): GoalState | null {
+	const g = input as Partial<GoalState> | null | undefined;
+	if (!g || typeof g !== "object") return null;
+	if (
+		g.version !== 1 ||
+		typeof g.id !== "string" || g.id === "" ||
+		typeof g.objective !== "string" || g.objective.trim() === "" ||
+		g.status !== "active" ||
+		(g.tokenBudget !== null && typeof g.tokenBudget !== "number") ||
+		typeof g.tokensUsed !== "number" || !Number.isFinite(g.tokensUsed) ||
+		typeof g.timeUsedSeconds !== "number" || !Number.isFinite(g.timeUsedSeconds) ||
+		typeof g.createdAt !== "number" || !Number.isFinite(g.createdAt) ||
+		typeof g.updatedAt !== "number" || !Number.isFinite(g.updatedAt)
+	) return null;
+	return {
+		version: 1,
+		id: g.id,
+		objective: g.objective,
+		status: "active",
+		tokenBudget: g.tokenBudget ?? null,
+		tokensUsed: g.tokensUsed,
+		timeUsedSeconds: g.timeUsedSeconds,
+		createdAt: g.createdAt,
+		updatedAt: g.updatedAt,
+	};
+}
+
 export function accountGoalTurn(state: GoalState, tokenDelta: number, elapsedSeconds: number, now = Date.now()): GoalState {
 	let next: GoalState = {
 		...state,

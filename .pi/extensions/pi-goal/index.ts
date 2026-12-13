@@ -6,6 +6,7 @@ import {
 	goalEventStatus,
 	goalUsage,
 	parseTokenBudget,
+	sanitizeRestoredGoal,
 	statusLine,
 	truncateObjective,
 	type GoalEventKind,
@@ -23,6 +24,10 @@ let statusBarEnabled = true;
 let activeTurnStartedAt: number | null = null;
 let activeGoalThisTurnId: string | null = null;
 let continuationQueued = false;
+// Session context captured at session_start and cleared at session_shutdown (the wake
+// extension's pattern): the relay restore channel below is a plain event-bus handler, so
+// it has no extension context of its own — it reads the captured one.
+let sessionCtx: ExtensionContext | null = null;
 
 // The `content` field is what the LLM sees in the conversation history.
 // Every goal event MUST carry actionable text — never a cryptic marker.
@@ -374,6 +379,7 @@ export default function piGoal(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (event, ctx) => {
+		sessionCtx = ctx;
 		const restored = latestStateFromSession(ctx);
 		goal = restored.goal;
 		statusBarEnabled = restored.statusBarEnabled;
@@ -404,6 +410,28 @@ export default function piGoal(pi: ExtensionAPI) {
 				"info",
 			);
 		}
+	});
+
+	// Relay restore (contract twin of the context-relay extension's GOAL_RESTORE_CHANNEL,
+	// "pi-goal:restore"): when this session begins from a relay handoff whose predecessor
+	// carried an active goal, the successor-side context-relay reads the handoff record and
+	// emits the goal here at the takeover message. pi.events delivers synchronously; the
+	// handler is guarded by session id because the bus may be shared across sessions in one
+	// process. Restore never replaces an existing goal and never adopts anything but a
+	// validated active goal — persist() lands the state in this session's record (so later
+	// session_start calls restore it) and the continuation loop self-starts at agent_end.
+	pi.events?.on?.("pi-goal:restore", (data: unknown) => {
+		const ctx = sessionCtx;
+		if (!ctx) return;
+		const d = (data ?? {}) as { sessionId?: string; goal?: unknown };
+		if (d.sessionId !== (ctx.sessionManager.getSessionId() ?? "")) return;
+		const restored = sanitizeRestoredGoal(d.goal);
+		if (!restored || goal != null) return;
+		persist(pi, ctx, restored);
+	});
+
+	pi.on("session_shutdown", () => {
+		sessionCtx = null;
 	});
 
 	pi.on("turn_start", (_event, _ctx) => {

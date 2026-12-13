@@ -11,3 +11,17 @@ test("persisting a non-active goal cancels any queued continuation", () => {
 		/if \(next\?\.status !== "active"\) \{\s*continuationQueued = false;\s*\}/,
 	);
 });
+
+test("relay restore adopts only a validated active goal for this session", () => {
+	assert.match(indexSource, /pi\.events\?\.on\?\.\("pi-goal:restore",/);
+	assert.match(indexSource, /sanitizeRestoredGoal\(d\.goal\)/);
+	assert.match(indexSource, /if \(!restored \|\| goal != null\) return;/);
+	assert.match(indexSource, /if \(d\.sessionId !== \(ctx\.sessionManager\.getSessionId\(\) \?\? ""\)\) return;/);
+	assert.match(indexSource, /persist\(pi, ctx, restored\);/);
+});
+
+test("session context is captured at start and cleared at shutdown for the restore channel", () => {
+	assert.match(indexSource, /let sessionCtx: ExtensionContext \| null = null;/);
+	assert.match(indexSource, /pi\.on\("session_start", \(event, ctx\) => \{\s*sessionCtx = ctx;/);
+	assert.match(indexSource, /pi\.on\("session_shutdown", \(\) => \{\s*sessionCtx = null;\s*\}\);/);
+});

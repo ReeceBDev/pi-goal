@@ -71,6 +71,10 @@ The model is instructed to audit completion against real evidence before calling
 
 Goal state is stored as Pi custom session entries with `customType: "pi-goal"`. It follows the active session branch, survives reloads, and does not require an external database.
 
+## Handoff transfer
+
+When a Pi session running the [context-relay](https://github.com/ReeceBDev/agentic-framework-2) handoff extension hands off to a successor agent, its active goal transfers too: at handoff the relay records the session's active goal in its durable handoff record, and the successor-side relay emits it over the `pi-goal:restore` event channel at the takeover message. This extension listens on that channel, validates the payload (`sanitizeRestoredGoal` — only a well-formed, active goal is adopted), and persists it as the successor's own goal: same goal id, same token usage and budget, so the continuation loop keeps running across the handoff without a gap. Restore never replaces an existing goal and never adopts a paused, budget-limited, or completed goal.
+
 ## License
 
 MIT
