@@ -25,3 +25,16 @@ test("session context is captured at start and cleared at shutdown for the resto
 	assert.match(indexSource, /pi\.on\("session_start", \(event, ctx\) => \{\s*sessionCtx = ctx;/);
 	assert.match(indexSource, /pi\.on\("session_shutdown", \(\) => \{\s*sessionCtx = null;\s*\}\);/);
 });
+
+test("a handed-off session never self-continues its goal", () => {
+	assert.match(indexSource, /function hasHandoffRecord\(sessionId: string\): boolean \{/);
+	assert.match(indexSource, /record\["session"\] === sessionId && typeof record\["handoffPath"\] === "string"/);
+	assert.match(indexSource, /if \(sessionId !== "" && hasHandoffRecord\(sessionId\)\) return;/);
+	assert.match(indexSource, /function queueContinuation\(pi: ExtensionAPI, ctx: ExtensionContext, state: GoalState\)/);
+	assert.match(indexSource, /queueContinuation\(pi, ctx, goal\);/);
+	assert.match(indexSource, /queueContinuation\(pi, ctx, next\);/);
+});
+
+test("the extension carries no timers", () => {
+	assert.doesNotMatch(indexSource, /setTimeout|setInterval/);
+});

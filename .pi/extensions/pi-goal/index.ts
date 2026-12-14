@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Box, Spacer, Text } from "@mariozechner/pi-tui";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import {
 	accountGoalTurn,
 	createGoalState,
@@ -171,8 +173,25 @@ The system has marked the goal as budget_limited, so do not start new substantiv
 Do not call update_goal unless the goal is actually complete.`;
 }
 
-function queueContinuation(pi: ExtensionAPI, state: GoalState) {
+/** The wake spool contract's keyed handoff-record probe (context-relay's handoffRecordPath:
+ * 24-char prefix key with a legacy 8-char fallback, and the record's session field must equal
+ * the full id either way). A session with a handoff record has already handed off — the goal
+ * is the successor's now, so this session must not re-prompt itself over it. */
+function hasHandoffRecord(sessionId: string): boolean {
+	const spool = process.env["WAKE_SPOOL_DIR"] ?? `${homedir()}/.framework/wake`;
+	for (const key of [sessionId.slice(0, 24), sessionId.slice(0, 8)]) {
+		try {
+			const record = JSON.parse(readFileSync(`${spool}/redirect/${key}.json`, "utf8"));
+			if (record && record["session"] === sessionId && typeof record["handoffPath"] === "string") return true;
+		} catch { /* missing/unreadable — try the legacy key */ }
+	}
+	return false;
+}
+
+function queueContinuation(pi: ExtensionAPI, ctx: ExtensionContext, state: GoalState) {
 	if (continuationQueued || state.status !== "active") return;
+	const sessionId = ctx.sessionManager.getSessionId() ?? "";
+	if (sessionId !== "" && hasHandoffRecord(sessionId)) return;
 	continuationQueued = true;
 	queueMicrotask(() => {
 		continuationQueued = false;
@@ -355,7 +374,7 @@ export default function piGoal(pi: ExtensionAPI) {
 				const next = { ...goal, status, updatedAt: now };
 				persist(pi, ctx, next);
 				emitGoalEvent(pi, status === "active" ? "resumed" : "paused", next);
-				if (status === "active" && ctx.isIdle()) queueContinuation(pi, next);
+				if (status === "active" && ctx.isIdle()) queueContinuation(pi, ctx, next);
 				return;
 			}
 
@@ -458,6 +477,6 @@ export default function piGoal(pi: ExtensionAPI) {
 
 	pi.on("agent_end", (_event, ctx) => {
 		if (!goal || goal.status !== "active" || ctx.hasPendingMessages()) return;
-		queueContinuation(pi, goal);
+		queueContinuation(pi, ctx, goal);
 	});
 }
