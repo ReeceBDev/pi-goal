@@ -21,16 +21,6 @@ import { tokenDeltaFromUsage, type UsageSnapshot } from "./usage";
 const CUSTOM_TYPE = "pi-goal";
 const EVENT_TYPE = "pi-goal-event";
 
-let goal: GoalState | null = null;
-let statusBarEnabled = true;
-let activeTurnStartedAt: number | null = null;
-let activeGoalThisTurnId: string | null = null;
-let continuationQueued = false;
-// Session context captured at session_start and cleared at session_shutdown (the wake
-// extension's pattern): the relay restore channel below is a plain event-bus handler, so
-// it has no extension context of its own — it reads the captured one.
-let sessionCtx: ExtensionContext | null = null;
-
 // The `content` field is what the LLM sees in the conversation history.
 // Every goal event MUST carry actionable text — never a cryptic marker.
 // The TUI renderer collapses long bodies down to a compact badge for humans.
@@ -90,35 +80,21 @@ function latestStateFromSession(ctx: ExtensionContext): { goal: GoalState | null
 	return { goal: null, statusBarEnabled: true };
 }
 
-function updateStatusBar(ctx: ExtensionContext) {
-	ctx.ui.setStatus(CUSTOM_TYPE, statusBarEnabled ? statusLine(goal) ?? "" : "");
-}
-
 const ACTIVE_GOAL_TOOL_NAMES = ["get_goal", "update_goal"];
 
-// Expose read/update tools to the LLM only while a goal is actively being pursued.
-// Keep create_goal available so the model can set or replace a goal when explicitly asked.
-function syncGoalTools(pi: ExtensionAPI) {
-	const wantActiveTools = goal?.status === "active";
-	const active = new Set(pi.getActiveTools());
-	active.add("create_goal");
-	for (const name of ACTIVE_GOAL_TOOL_NAMES) (wantActiveTools ? active.add(name) : active.delete(name));
-	pi.setActiveTools(Array.from(active));
-}
-
-function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
-	goal = next;
-	if (next?.status !== "active") {
-		continuationQueued = false;
+/** The wake spool contract's keyed handoff-record probe (context-relay's handoffRecordPath:
+ * 24-char prefix key with a legacy 8-char fallback, and the record's session field must equal
+ * the full id either way). A session with a handoff record has already handed off — the goal
+ * is the successor's now, so this session must not re-prompt itself over it. */
+function hasHandoffRecord(sessionId: string): boolean {
+	const spool = process.env["WAKE_SPOOL_DIR"] ?? `${homedir()}/.framework/wake`;
+	for (const key of [sessionId.slice(0, 24), sessionId.slice(0, 8)]) {
+		try {
+			const record = JSON.parse(readFileSync(`${spool}/redirect/${key}.json`, "utf8"));
+			if (record && record["session"] === sessionId && typeof record["handoffPath"] === "string") return true;
+		} catch { /* missing/unreadable — try the legacy key */ }
 	}
-	pi.appendEntry(CUSTOM_TYPE, { goal: next, statusBarEnabled });
-	updateStatusBar(ctx);
-	syncGoalTools(pi);
-}
-
-function persistSettings(pi: ExtensionAPI, ctx: ExtensionContext) {
-	pi.appendEntry(CUSTOM_TYPE, { goal, statusBarEnabled });
-	updateStatusBar(ctx);
+	return false;
 }
 
 function continuationPrompt(state: GoalState): string {
@@ -173,34 +149,67 @@ The system has marked the goal as budget_limited, so do not start new substantiv
 Do not call update_goal unless the goal is actually complete.`;
 }
 
-/** The wake spool contract's keyed handoff-record probe (context-relay's handoffRecordPath:
- * 24-char prefix key with a legacy 8-char fallback, and the record's session field must equal
- * the full id either way). A session with a handoff record has already handed off — the goal
- * is the successor's now, so this session must not re-prompt itself over it. */
-function hasHandoffRecord(sessionId: string): boolean {
-	const spool = process.env["WAKE_SPOOL_DIR"] ?? `${homedir()}/.framework/wake`;
-	for (const key of [sessionId.slice(0, 24), sessionId.slice(0, 8)]) {
-		try {
-			const record = JSON.parse(readFileSync(`${spool}/redirect/${key}.json`, "utf8"));
-			if (record && record["session"] === sessionId && typeof record["handoffPath"] === "string") return true;
-		} catch { /* missing/unreadable — try the legacy key */ }
-	}
-	return false;
-}
-
-function queueContinuation(pi: ExtensionAPI, ctx: ExtensionContext, state: GoalState) {
-	if (continuationQueued || state.status !== "active") return;
-	const sessionId = ctx.sessionManager.getSessionId() ?? "";
-	if (sessionId !== "" && hasHandoffRecord(sessionId)) return;
-	continuationQueued = true;
-	queueMicrotask(() => {
-		continuationQueued = false;
-		if (!goal || goal.id !== state.id || goal.status !== "active") return;
-		emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
-	});
-}
-
 export default function piGoal(pi: ExtensionAPI) {
+	// ALL mutable state lives inside this per-session factory. A multi-session host
+	// (pi-web's daemon) compiles this module once and shares the compiled factory
+	// across every session it serves (the extension loader's extensionCache), so any
+	// state at module level is global to the whole daemon: a goal set in one session
+	// appeared in every bystander session within a second, each session ran its own
+	// continuation loop on it, and the shared in-memory object cross-wired accounting
+	// and session context (proven live 2026-12-27). Declaring the state here gives
+	// each session its own closure and restores the CLI contract that one process
+	// holds one session's goal.
+	let goal: GoalState | null = null;
+	let statusBarEnabled = true;
+	let activeTurnStartedAt: number | null = null;
+	let activeGoalThisTurnId: string | null = null;
+	let continuationQueued = false;
+	// Session context captured at session_start and cleared at session_shutdown (the wake
+	// extension's pattern): the relay restore channel below is a plain event-bus handler, so
+	// it has no extension context of its own — it reads the captured one.
+	let sessionCtx: ExtensionContext | null = null;
+
+	function updateStatusBar(ctx: ExtensionContext) {
+		ctx.ui.setStatus(CUSTOM_TYPE, statusBarEnabled ? statusLine(goal) ?? "" : "");
+	}
+
+	// Expose read/update tools to the LLM only while a goal is actively being pursued.
+	// Keep create_goal available so the model can set or replace a goal when explicitly asked.
+	function syncGoalTools(pi: ExtensionAPI) {
+		const wantActiveTools = goal?.status === "active";
+		const active = new Set(pi.getActiveTools());
+		active.add("create_goal");
+		for (const name of ACTIVE_GOAL_TOOL_NAMES) (wantActiveTools ? active.add(name) : active.delete(name));
+		pi.setActiveTools(Array.from(active));
+	}
+
+	function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
+		goal = next;
+		if (next?.status !== "active") {
+			continuationQueued = false;
+		}
+		pi.appendEntry(CUSTOM_TYPE, { goal: next, statusBarEnabled });
+		updateStatusBar(ctx);
+		syncGoalTools(pi);
+	}
+
+	function persistSettings(pi: ExtensionAPI, ctx: ExtensionContext) {
+		pi.appendEntry(CUSTOM_TYPE, { goal, statusBarEnabled });
+		updateStatusBar(ctx);
+	}
+
+	function queueContinuation(pi: ExtensionAPI, ctx: ExtensionContext, state: GoalState) {
+		if (continuationQueued || state.status !== "active") return;
+		const sessionId = ctx.sessionManager.getSessionId() ?? "";
+		if (sessionId !== "" && hasHandoffRecord(sessionId)) return;
+		continuationQueued = true;
+		queueMicrotask(() => {
+			continuationQueued = false;
+			if (!goal || goal.id !== state.id || goal.status !== "active") return;
+			emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
+		});
+	}
+
 	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
 		const details = message.details as { kind?: GoalEventKind; goal?: GoalState | null; timestamp?: number } | undefined;
 		const kind = details?.kind ?? "continuation";

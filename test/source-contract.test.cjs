@@ -33,6 +33,28 @@ test("update_goal remains completion-only in schema and guidance", () => {
 	assert.match(indexSource, /Do not use update_goal to pause, resume, abandon, or budget-limit a goal/);
 });
 
+test("goal state is scoped per session, not per module", () => {
+	// pi-web's daemon compiles each extension once and shares the compiled factory
+	// across every session (the extension loader's extensionCache): any mutable state
+	// at module level is global to the whole daemon. Every `let` the extension mutates
+	// must live inside the per-session piGoal() factory so each session closes over
+	// its own goal, context, and continuation flags (2026-12-27 cross-session leak).
+	const exportIndex = indexSource.indexOf("export default function piGoal");
+	assert.ok(exportIndex > 0, "the per-session factory must exist");
+	for (const decl of [
+		"let goal:",
+		"let statusBarEnabled",
+		"let activeTurnStartedAt",
+		"let activeGoalThisTurnId",
+		"let continuationQueued",
+		"let sessionCtx",
+	]) {
+		const at = indexSource.indexOf(decl);
+		assert.ok(at > exportIndex, `${decl} must be declared inside piGoal(), after the export (found at ${at})`);
+	}
+	assert.ok(!/\blet goal:\s*GoalState/.test(indexSource.slice(0, exportIndex)), "no module-level goal state may precede the factory");
+});
+
 test("README documents the model-set goal and completion accounting contracts", () => {
 	assert.match(readme, /`create_goal` tool: model can set or replace the current goal only when explicitly requested/);
 	assert.match(readme, /The final turn is still accounted even when the model completes the goal mid-turn/);
