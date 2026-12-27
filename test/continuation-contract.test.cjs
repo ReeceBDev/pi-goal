@@ -35,6 +35,18 @@ test("a handed-off session never self-continues its goal", () => {
 	assert.match(indexSource, /queueContinuation\(pi, ctx, next\);/);
 });
 
+test("a session asleep on the Wake System never gets a continuation nudge", () => {
+	// An armed wake waiter (register_wait pending file addressed to this session in the
+	// spool's pending/) means the agent ended its turn to wait for the Wake:/expiry notice:
+	// continuing here would spam it awake (2026-12-27 live: three continuations in 46 s
+	// straight after register_wait). The identity is the spool's session key, so the relay
+	// successor inherits the respect with the adopted waiters.
+	assert.match(indexSource, /export function hasPendingWakeWaiter\(sessionId: string\): boolean \{/);
+	assert.match(indexSource, /const spool = process\.env\["WAKE_SPOOL_DIR"\] \?\? `\$\{homedir\(\)\}\/\.framework\/wake`;/);
+	assert.match(indexSource, /if \(waiter && waiter\["session"\] === sessionId\) return true;/);
+	assert.match(indexSource, /if \(sessionId !== "" && hasPendingWakeWaiter\(sessionId\)\) return;/);
+});
+
 test("the extension carries no timers", () => {
 	assert.doesNotMatch(indexSource, /setTimeout|setInterval/);
 });

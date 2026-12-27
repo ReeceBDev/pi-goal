@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Box, Spacer, Text } from "@mariozechner/pi-tui";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import {
 	accountGoalTurn,
@@ -93,6 +93,44 @@ function hasHandoffRecord(sessionId: string): boolean {
 			const record = JSON.parse(readFileSync(`${spool}/redirect/${key}.json`, "utf8"));
 			if (record && record["session"] === sessionId && typeof record["handoffPath"] === "string") return true;
 		} catch { /* missing/unreadable — try the legacy key */ }
+	}
+	return false;
+}
+
+/** True when the wake spool holds an armed waiter addressed to this session: the agent is
+ * asleep using the Wake System (register_wait armed a CI/expiry wake and the agent ended its
+ * turn to wait for the "Wake:" notice). queueContinuation must respect that sleep — nudging
+ * now would spam the agent out of it (2026-12-27 live: three continuations in 46 s straight
+ * after a register_wait + turn end). The goal loop resumes at the wake instead: the wake
+ * notice lands as a user message, that turn ends with the waiter consumed, and its agent_end
+ * re-runs this gate with nothing pending. Identity is the spool's own session key — the same
+ * key the relay handoff adoption renames to the successor (wake:adopt) — so a relay successor
+ * inherits the respect together with the adopted waiters and the transferred goal, with no
+ * extra machinery here. */
+export function hasPendingWakeWaiter(sessionId: string): boolean {
+	if (sessionId === "") return false;
+	const spool = process.env["WAKE_SPOOL_DIR"] ?? `${homedir()}/.framework/wake`;
+	const pendingDir = `${spool}/pending`;
+	// Waiter filenames embed the 24-char session key (waiterFile, wake-core.ts — the same
+	// collision law as handoffRecordPath). The filename is the fast filter; the content is
+	// the authority — only a waiter whose session field equals the full id counts, the same
+	// ownership rule as hasHandoffRecord. A missing/unreadable pending dir is the ordinary
+	// nothing-waiting case, and a partial write is owned by the wake extension's own scan.
+	const key = `${sessionId.slice(0, 24)}.json`;
+	let names: string[];
+	try {
+		names = readdirSync(pendingDir);
+	} catch {
+		return false;
+	}
+	for (const name of names) {
+		if (!name.endsWith(key)) continue;
+		try {
+			const waiter = JSON.parse(readFileSync(`${pendingDir}/${name}`, "utf8"));
+			if (waiter && waiter["session"] === sessionId) return true;
+		} catch {
+			// partial write — a later pass re-reads it
+		}
 	}
 	return false;
 }
@@ -202,6 +240,11 @@ export default function piGoal(pi: ExtensionAPI) {
 		if (continuationQueued || state.status !== "active") return;
 		const sessionId = ctx.sessionManager.getSessionId() ?? "";
 		if (sessionId !== "" && hasHandoffRecord(sessionId)) return;
+		// Asleep on the Wake System: an armed waiter addressed to this session means the agent
+		// ended its turn to wait for a Wake:/expiry notice — the continuation must not fire,
+		// or every wait degenerates into an immediate re-prompt loop. The wake's own turn
+		// re-queues the loop once the waiter is consumed.
+		if (sessionId !== "" && hasPendingWakeWaiter(sessionId)) return;
 		continuationQueued = true;
 		queueMicrotask(() => {
 			continuationQueued = false;
