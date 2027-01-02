@@ -1,4 +1,4 @@
-export type GoalStatus = "active" | "paused" | "budget_limited" | "complete";
+export type GoalStatus = "active" | "paused" | "budget_limited" | "loop_limited" | "complete";
 
 export type GoalState = {
 	version: 1;
@@ -8,11 +8,31 @@ export type GoalState = {
 	tokenBudget: number | null;
 	tokensUsed: number;
 	timeUsedSeconds: number;
+	loopsUsed: number;
 	createdAt: number;
 	updatedAt: number;
 };
 
-export type GoalEventKind = "active" | "continuation" | "paused" | "resumed" | "cleared" | "budget_limited" | "complete";
+export type GoalEventKind = "active" | "continuation" | "paused" | "resumed" | "cleared" | "budget_limited" | "loop_limited" | "complete";
+
+/** The loop cap (rbowen, 2026-12-29: a goal re-prompted itself 800+ times and burned 96.4M
+ * tokens in one hosted pi-web session). A goal may re-prompt itself at most eight times;
+ * each fired continuation counts one loop, and the ninth attempt flips the goal to
+ * loop_limited instead of firing. Deliberate human action (/goal resume) re-arms the loop. */
+export const GOAL_LOOP_LIMIT = 8;
+
+/** Fire one continuation loop, or cap the goal when the limit is spent. Pure so the mutable
+ * counter stays on the persisted GoalState (session-scoped by construction, per the 2026-12-27
+ * session-state rule) and survives restarts and relay restores. A state restored from an old
+ * record without the counter starts from zero. */
+export function advanceGoalLoop(state: GoalState, now = Date.now()): { next: GoalState; limited: boolean } {
+	const previous = Number.isFinite(state.loopsUsed) ? state.loopsUsed : 0;
+	const loopsUsed = previous + 1;
+	if (loopsUsed > GOAL_LOOP_LIMIT) {
+		return { next: { ...state, status: "loop_limited", updatedAt: now }, limited: true };
+	}
+	return { next: { ...state, loopsUsed, updatedAt: now }, limited: false };
+}
 
 export function parseTokenBudget(input: string): { objective: string; tokenBudget: number | null; error?: string } {
 	const match = input.match(/(?:^|\s)--tokens(?:=|\s+)(\S+\s*[kKmM]?)(?:\s|$)/);
@@ -61,6 +81,7 @@ export function statusLine(state: GoalState | null): string | undefined {
 	if (state.status === "active") return `Pursuing goal${budget}`;
 	if (state.status === "paused") return "Goal paused (/goal resume)";
 	if (state.status === "budget_limited") return state.tokenBudget ? `Goal unmet${budget}` : "Goal abandoned";
+	if (state.status === "loop_limited") return `Goal loop capped at ${GOAL_LOOP_LIMIT} (/goal resume)`;
 	return `Goal achieved${budget}`;
 }
 
@@ -82,6 +103,7 @@ export function goalEventStatus(kind: GoalEventKind): string {
 		resumed: "resumed",
 		cleared: "cleared",
 		budget_limited: "budget reached",
+		loop_limited: "loop cap reached",
 		complete: "achieved",
 	};
 	return labels[kind];
@@ -96,6 +118,7 @@ export function createGoalState(objective: string, tokenBudget: number | null, n
 		tokenBudget,
 		tokensUsed: 0,
 		timeUsedSeconds: 0,
+		loopsUsed: 0,
 		createdAt: now,
 		updatedAt: now,
 	};
@@ -116,6 +139,7 @@ export function sanitizeRestoredGoal(input: unknown): GoalState | null {
 		(g.tokenBudget !== null && typeof g.tokenBudget !== "number") ||
 		typeof g.tokensUsed !== "number" || !Number.isFinite(g.tokensUsed) ||
 		typeof g.timeUsedSeconds !== "number" || !Number.isFinite(g.timeUsedSeconds) ||
+		(g.loopsUsed !== undefined && (typeof g.loopsUsed !== "number" || !Number.isFinite(g.loopsUsed) || g.loopsUsed < 0)) ||
 		typeof g.createdAt !== "number" || !Number.isFinite(g.createdAt) ||
 		typeof g.updatedAt !== "number" || !Number.isFinite(g.updatedAt)
 	) return null;
@@ -127,6 +151,7 @@ export function sanitizeRestoredGoal(input: unknown): GoalState | null {
 		tokenBudget: g.tokenBudget ?? null,
 		tokensUsed: g.tokensUsed,
 		timeUsedSeconds: g.timeUsedSeconds,
+		loopsUsed: g.loopsUsed ?? 0,
 		createdAt: g.createdAt,
 		updatedAt: g.updatedAt,
 	};

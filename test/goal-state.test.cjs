@@ -99,6 +99,7 @@ test("statusLine covers all lifecycle states", () => {
 	assert.equal(statusLine({ status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal paused (/goal resume)");
 	assert.equal(statusLine({ status: "budget_limited", tokenBudget: 1000, tokensUsed: 1000, timeUsedSeconds: 10 }), "Goal unmet (1K / 1K)");
 	assert.equal(statusLine({ status: "budget_limited", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal abandoned");
+	assert.equal(statusLine({ status: "loop_limited", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal loop capped at 8 (/goal resume)");
 	assert.equal(statusLine({ status: "complete", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 61 }), "Goal achieved (1m)");
 });
 
@@ -116,6 +117,7 @@ test("goalEventStatus maps event kinds to display labels", () => {
 	assert.equal(goalEventStatus("active"), "active");
 	assert.equal(goalEventStatus("continuation"), "continuing");
 	assert.equal(goalEventStatus("budget_limited"), "budget reached");
+	assert.equal(goalEventStatus("loop_limited"), "loop cap reached");
 	assert.equal(goalEventStatus("complete"), "achieved");
 });
 
@@ -128,6 +130,7 @@ test("createGoalState creates a deterministic active goal when time and random a
 		tokenBudget: 123,
 		tokensUsed: 0,
 		timeUsedSeconds: 0,
+		loopsUsed: 0,
 		createdAt: 42,
 		updatedAt: 42,
 	});
